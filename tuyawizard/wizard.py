@@ -2,6 +2,7 @@ import json
 import os
 import time
 import logging
+from collections import Counter
 from typing import Optional, Dict, List, Any, Callable, Tuple
 from tuya_sharing import LoginControl, Manager, SharingTokenListener
 
@@ -293,6 +294,41 @@ def save_devices_file(path: str, devices: List[Dict[str, Any]]) -> None:
         json.dump(devices, f, ensure_ascii=False, indent=2)
 
 
+# Tuya product categories that are gateways (hubs) for sub-devices.
+GATEWAY_CATEGORIES = {
+    "wg2", "jzq", "zjq", "wgsxj", "lyqwg", "bywg", "zigbee", "dgnzk", "videohub",
+    "xnwg", "qtyycp", "alexa_yywg", "gywg", "cnwg", "wfcon",
+}
+
+
+# Set on a gateway whose `local_key` is not the cloud's but its sub-devices'.
+INFERRED_KEY = "local_key_inferred"
+
+
+def is_subdevice(device: Dict[str, Any]) -> bool:
+    """Whether a device is reached through a gateway.
+
+    The cloud's ``sub`` flag alone is not reliable: a gateway can come back as
+    ``sub: true`` with a ``node_id`` (and no ``local_key``). Such a gateway still
+    has an ``ip``, which a real sub-device never has.
+    """
+    if device.get(INFERRED_KEY):
+        return False
+    if device.get("node_id"):
+        return not device.get("ip")
+    return device.get("sub") is True
+
+
+def is_keyless_gateway(device: Dict[str, Any]) -> bool:
+    """Whether a device without ``local_key`` is recognisably a gateway, as opposed
+    to a WiFi device or a sub-device whose key is missing."""
+    if device.get("local_key"):
+        return False
+    if device.get("node_id"):
+        return bool(device.get("ip")) or device.get("category") == "wg2"
+    return device.get("sub") is True or device.get("category") in GATEWAY_CATEGORIES
+
+
 def choose_parent(candidates: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if not candidates:
         return None
@@ -300,82 +336,103 @@ def choose_parent(candidates: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return preferred[0] if preferred else candidates[0]
 
 
-def index_parents(devices: List[Dict[str, Any]]) -> Tuple[Dict[str, List[Dict[str, Any]]], List[Dict[str, str]]]:
-    parents_by_key: Dict[str, List[Dict[str, Any]]] = {}
-    missing_local_key_parents: List[Dict[str, str]] = []
-    for device in devices:
-        local_key = device.get("local_key")
-        if not local_key:
-            if device.get("sub") is False:
-                missing_local_key_parents.append(
-                    {"id": str(device.get("id", "")), "name": str(device.get("name", ""))}
-                )
-            continue
-        if device.get("sub") is False:
-            parents_by_key.setdefault(str(local_key), []).append(device)
-    return parents_by_key, missing_local_key_parents
+def _brief(device: Dict[str, Any]) -> Dict[str, str]:
+    return {"id": str(device.get("id", "")), "name": str(device.get("name", ""))}
 
 
-def match_parents(
-    devices: List[Dict[str, Any]], parents_by_key: Dict[str, List[Dict[str, Any]]]
-) -> Tuple[int, List[Dict[str, str]], Dict[str, List[Dict[str, str]]]]:
-    assigned = 0
-    missing_local_key: List[Dict[str, str]] = []
-    missing_parent_match: Dict[str, List[Dict[str, str]]] = {}
-    for device in devices:
-        if device.get("sub") is not True:
-            continue
-        local_key = device.get("local_key")
-        if not local_key:
-            missing_local_key.append(
-                {"id": str(device.get("id", "")), "name": str(device.get("name", ""))}
-            )
-            continue
-        parent = choose_parent(parents_by_key.get(str(local_key), []))
-        if parent and parent.get("id"):
-            device["parent"] = parent["id"]
-            assigned += 1
-        else:
-            missing_parent_match.setdefault(str(local_key), []).append(
-                {"id": str(device.get("id", "")), "name": str(device.get("name", ""))}
-            )
-    return assigned, missing_local_key, missing_parent_match
-
-
-def apply_fallback_assumption(
-    devices_by_id: Dict[str, Dict[str, Any]],
-    parents_by_key: Dict[str, List[Dict[str, Any]]],
-    missing_local_key: List[Dict[str, str]],
-    missing_parent_match: Dict[str, List[Dict[str, str]]],
-) -> Tuple[List[Dict[str, str]], Dict[str, Any]]:
-    if len(missing_local_key) != 1 or len(missing_parent_match) != 1:
-        return [], {}
-    only_key = next(iter(missing_parent_match))
-    if parents_by_key.get(only_key):
-        return [], {}
-    assumed_parent = missing_local_key[0]
-    parent_device = devices_by_id.get(assumed_parent["id"])
-    if parent_device is None:
-        return [], {}
-    parent_device["local_key"] = only_key
-    subdevices = []
-    for item in missing_parent_match[only_key]:
-        device = devices_by_id.get(item["id"])
-        if not device:
-            continue
-        device["parent"] = assumed_parent["id"]
-        subdevices.append(item)
-    summary = {
-        "assumed_parent": {
-            "id": assumed_parent["id"],
-            "name": assumed_parent["name"],
-            "local_key": only_key,
-        },
-        "subdevices": subdevices,
-        "missing_local_key_count": len(missing_local_key),
-        "missing_parent_match_count": len(subdevices),
+def _known_parents(
+    devices: List[Dict[str, Any]], previous: Optional[List[Dict[str, Any]]]
+) -> Dict[str, str]:
+    """Sub-device id -> gateway id, from an earlier list and from `devices` itself
+    (a list that has been postprocessed before)."""
+    return {
+        str(device["id"]): str(device["parent"])
+        for device in [*(previous or []), *devices]
+        if device.get("id") and device.get("parent")
     }
-    return subdevices, summary
+
+
+def _match_known(
+    groups: Dict[str, List[Dict[str, Any]]],
+    keyless: Dict[str, Dict[str, Any]],
+    known: Dict[str, str],
+) -> Dict[str, str]:
+    """local_key -> keyless gateway id, for the groups whose sub-devices were linked
+    to that gateway before. A sub-device may have moved since, so the group's
+    majority decides; a tie, or two groups claiming one gateway, decides nothing."""
+    claims: Dict[str, List[str]] = {}
+    for key, members in groups.items():
+        votes = Counter(
+            known[str(m.get("id"))] for m in members if known.get(str(m.get("id"))) in keyless
+        ).most_common(2)
+        if votes and (len(votes) == 1 or votes[0][1] > votes[1][1]):
+            claims.setdefault(votes[0][0], []).append(key)
+    return {keys[0]: gateway_id for gateway_id, keys in claims.items() if len(keys) == 1}
+
+
+def gateway_groups(devices: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    """What a user can choose between, for a list that has been postprocessed.
+
+    ``gateways``: the devices the cloud gave no ``local_key`` (``gateway``: whether it is
+    recognisably one). ``groups``: the sub-devices of such gateways, by shared key, each with
+    its ``parent`` id or None while unknown. No keys are included."""
+    cloud_keys, inferred, gateways = set(), {}, []
+    for device in devices:
+        if device.get(INFERRED_KEY):
+            inferred[device.get("local_key")] = str(device.get("id", ""))
+            gateways.append({**_brief(device), "gateway": True})
+        elif is_keyless_gateway(device):
+            gateways.append({**_brief(device), "gateway": True})
+        elif is_subdevice(device):
+            continue
+        elif device.get("local_key"):
+            cloud_keys.add(device["local_key"])
+        else:
+            gateways.append({**_brief(device), "gateway": False})
+    groups: Dict[str, Dict[str, Any]] = {}
+    for device in devices:
+        key = device.get("local_key")
+        if key and key not in cloud_keys and is_subdevice(device):
+            group = groups.setdefault(key, {"parent": inferred.get(key), "subdevices": []})
+            group["subdevices"].append(_brief(device))
+    return {"gateways": gateways, "groups": list(groups.values())}
+
+
+def assign_gateway(devices: List[Dict[str, Any]], subdevice_id: str, gateway_id: str) -> None:
+    """Link the group `subdevice_id` belongs to (see `gateway_groups`) to `gateway_id`, in
+    place. If another group has that gateway, the two groups swap theirs; when there is none
+    to swap with, the other group is left without.
+
+    Raises ValueError for a sub-device or gateway `gateway_groups` does not list."""
+    choices = gateway_groups(devices)
+    if gateway_id not in {g["id"] for g in choices["gateways"]}:
+        raise ValueError(f"not a gateway without a key of its own: {gateway_id}")
+    group = next(
+        (g for g in choices["groups"] if subdevice_id in {d["id"] for d in g["subdevices"]}), None
+    )
+    if group is None:
+        raise ValueError(f"not a sub-device of a gateway without a key: {subdevice_id}")
+    if group["parent"] == gateway_id:
+        return
+    by_id = {str(d.get("id", "")): d for d in devices}
+    displaced = next((g for g in choices["groups"] if g["parent"] == gateway_id), None)
+
+    def link(target: Dict[str, Any], parent_id: str) -> None:
+        members = [by_id[d["id"]] for d in target["subdevices"]]
+        by_id[parent_id].update({"local_key": members[0]["local_key"], INFERRED_KEY: True})
+        for member in members:
+            member["parent"] = parent_id
+
+    old = group["parent"]
+    link(group, gateway_id)
+    if displaced is not None and old is not None:
+        link(displaced, old)
+    elif displaced is not None:
+        for item in displaced["subdevices"]:
+            by_id[item["id"]].pop("parent", None)
+    elif old is not None:
+        by_id[old]["local_key"] = ""
+        by_id[old].pop(INFERRED_KEY, None)
 
 
 def scan_devices() -> List[Dict[str, Any]]:
@@ -395,22 +452,91 @@ def normalize_version(raw_version: Optional[str]) -> Optional[str]:
     return raw_version
 
 
-def parent_link_transform(devices: List[Dict[str, Any]], context: Dict[str, Any]) -> None:
-    parents_by_key, missing_local_key_parents = index_parents(devices)
-    assigned, missing_local_key, missing_parent_match = match_parents(devices, parents_by_key)
-    devices_by_id = {str(device.get("id", "")): device for device in devices}
-    fallback_matches, fallback_summary = apply_fallback_assumption(
-        devices_by_id, parents_by_key, missing_local_key, missing_parent_match
-    )
-    if fallback_matches:
-        assigned += len(fallback_matches)
-        missing_parent_match = {}
+def parent_link_transform(
+    devices: List[Dict[str, Any]],
+    context: Dict[str, Any],
+    previous: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    """Set ``parent`` on every sub-device whose gateway can be told.
+
+    A sub-device has its gateway's ``local_key``, so equal keys link the two. The
+    cloud leaves some gateways' key out; those get the key of their sub-devices,
+    found by, in this order:
+
+    1. the links in ``previous`` (an earlier, postprocessed device list);
+    2. elimination, when one such gateway and one unlinked group remain.
+
+    Anything else is left alone and reported in ``context``: the gateways in
+    ``missing_local_key_parents`` and the groups in ``missing_parent_match``.
+    """
+    known = _known_parents(devices, previous)
+    parents_by_key: Dict[str, List[Dict[str, Any]]] = {}
+    keyless: Dict[str, Dict[str, Any]] = {}
+    subdevices: List[Dict[str, Any]] = []
+    for device in devices:
+        if is_keyless_gateway(device):
+            keyless[str(device.get("id", ""))] = device
+        elif is_subdevice(device):
+            subdevices.append(device)
+        elif device.get("local_key"):
+            parents_by_key.setdefault(str(device["local_key"]), []).append(device)
+        else:
+            # Not recognisably a gateway: never guessed, but an earlier link counts.
+            keyless[str(device.get("id", ""))] = device
+
+    assigned = 0
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for device in subdevices:
+        if not device.get("local_key"):
+            continue
+        parent = choose_parent(parents_by_key.get(str(device["local_key"]), []))
+        if parent and parent.get("id"):
+            device["parent"] = parent["id"]
+            assigned += 1
+        else:
+            groups.setdefault(str(device["local_key"]), []).append(device)
+
+    def link(key: str, gateway_id: str) -> List[Dict[str, str]]:
+        gateway = keyless.pop(gateway_id)
+        gateway["local_key"] = key
+        gateway[INFERRED_KEY] = True
+        members = groups.pop(key)
+        for member in members:
+            member["parent"] = gateway["id"]
+        return [_brief(member) for member in members]
+
+    previous_matches = []
+    for key, gateway_id in _match_known(groups, keyless, known).items():
+        gateway = _brief(keyless[gateway_id])
+        members = link(key, gateway_id)
+        assigned += len(members)
+        previous_matches.append({"parent": gateway, "subdevices": members})
+
+    fallback_summary: Dict[str, Any] = {}
+    gateway_ids = [i for i, device in keyless.items() if is_keyless_gateway(device)]
+    if len(gateway_ids) == 1 and len(groups) == 1:
+        only_key = next(iter(groups))
+        gateway = _brief(keyless[gateway_ids[0]])
+        members = link(only_key, gateway_ids[0])
+        assigned += len(members)
+        fallback_summary = {
+            "assumed_parent": {**gateway, "local_key": only_key},
+            "subdevices": members,
+            "missing_local_key_count": 1,
+            "missing_parent_match_count": len(members),
+        }
+
     context.update(
         {
             "assigned": assigned,
-            "missing_local_key": missing_local_key,
-            "missing_local_key_parents": missing_local_key_parents,
-            "missing_parent_match": missing_parent_match,
+            "missing_local_key": [_brief(d) for d in subdevices if not d.get("local_key")],
+            "missing_local_key_parents": [
+                {**_brief(d), "gateway": is_keyless_gateway(d)} for d in keyless.values()
+            ],
+            "missing_parent_match": {
+                key: [_brief(d) for d in members] for key, members in groups.items()
+            },
+            "previous_matches": previous_matches,
             "fallback_summary": fallback_summary,
         }
     )
@@ -478,7 +604,13 @@ def postprocess_devices(
     devices: List[Dict[str, Any]],
     mode: str,
     scan_results: Optional[List[Dict[str, Any]]] = None,
+    previous: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
+    """Link sub-devices to their gateway and/or merge scan results, in place.
+
+    ``previous`` is an earlier postprocessed list, whose links settle which gateway
+    is which when the cloud leaves out the ``local_key`` of more than one.
+    """
     if mode not in VALID_POSTPROCESS_MODES:
         raise ValueError(
             f"Invalid postprocess mode: {mode!r}. "
@@ -490,7 +622,7 @@ def postprocess_devices(
         )
     context: Dict[str, Any] = {}
     if mode in ("parent", "all"):
-        parent_link_transform(devices, context)
+        parent_link_transform(devices, context, previous)
     if mode in ("scan", "all"):
         if scan_results is not None:
             apply_scan_results(devices, scan_results, context)
@@ -515,6 +647,11 @@ def log_summary(context: Dict[str, Any], logger: logging.Logger) -> None:
         logger.info("Subdevices:")
         for item in summary["subdevices"]:
             logger.info(f"{item['id']} {item['name']}")
+    for match in context.get("previous_matches", []):
+        logger.info(
+            f"Linked {len(match['subdevices'])} subdevices to {match['parent']['id']} "
+            f"{match['parent']['name']} (no local_key) as in the previous device list."
+        )
     missing_local_key = context.get("missing_local_key", [])
     missing_local_key_parents = context.get("missing_local_key_parents", [])
     missing_parent_match = context.get("missing_parent_match", {})
@@ -550,13 +687,16 @@ def postprocess_file(
     mode: str,
     logger: logging.Logger,
     scan_results: Optional[List[Dict[str, Any]]] = None,
+    previous: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     if not os.path.exists(device_file):
         logger.warning(f"Device file not found: {device_file}")
         return
     try:
         devices = load_devices_file(device_file)
-        context = postprocess_devices(devices, mode, scan_results=scan_results)
+        context = postprocess_devices(
+            devices, mode, scan_results=scan_results, previous=previous
+        )
         save_devices_file(device_file, devices)
         log_summary(context, logger)
     except Exception as exc:

@@ -1,6 +1,7 @@
 import argparse
 import logging
-from .wizard import wizard, postprocess_file
+import os
+from .wizard import load_devices_file, wizard, postprocess_file
 
 def main():
     parser = argparse.ArgumentParser()
@@ -13,6 +14,14 @@ def main():
 
     logging.basicConfig(level=logging.INFO)
 
+    # The fetch overwrites the device file; keep its gateway links for postprocess.
+    previous = None
+    if args.postprocess and not args.postprocess_only and os.path.exists(args.device_file):
+        try:
+            previous = load_devices_file(args.device_file)
+        except Exception as exc:
+            logging.getLogger(__name__).warning(f"Previous device file ignored: {exc}")
+
     if not args.postprocess_only:
         wizard(
             user_code=None,
@@ -20,7 +29,9 @@ def main():
             creds_file=args.credentials_file
         )
     if args.postprocess or args.postprocess_only:
-        postprocess_file(args.device_file, args.postprocess_mode, logging.getLogger(__name__))
+        postprocess_file(
+            args.device_file, args.postprocess_mode, logging.getLogger(__name__), previous=previous
+        )
 
 if __name__ == "__main__":
     main()

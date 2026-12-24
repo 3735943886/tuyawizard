@@ -78,6 +78,12 @@ python -m tuyawizard
 
 ### Post process
 - **parent**: In the post‑process stage, the output JSON is adjusted so that each `subdevice` is properly linked to its parent device.
+  Tuya Cloud leaves out the `local_key` of some gateways. Their sub-devices have the same key, so it is filled in from
+  them: by the links of the previous device file if there is one, or when only one such gateway and one group of
+  sub-devices are left. Otherwise nothing is guessed, and the gateways and sub-devices are logged.
+  A gateway key filled in this way is marked `"local_key_inferred": true`; `gateway_groups(devices)` lists what is
+  undecided or inferred, and `assign_gateway(devices, subdevice_id, gateway_id)` sets or corrects a link.
+  From Python, pass the earlier list as `postprocess_devices(devices, mode, previous=old_devices)`.
 - **scan**: The output JSON is enriched with `IP` and `version` details obtained through the realtime scanner (requires `rustuya`).
 
 ### Postprocess Examples
