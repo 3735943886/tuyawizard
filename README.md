@@ -197,7 +197,7 @@ Or call `close()` explicitly from a `finally` block. It is idempotent and safe b
 ## Notes
 
 - **Client Credentials**: This tool currently uses temporary Home Assistant client credentials. These are intended to be replaced when official 3rd-party developer credentials become more widely available.
-- **Python Version**: Requires Python 3.8 or higher.
+- **Python Version**: Requires Python 3.10 or higher.
 
 ---
 
