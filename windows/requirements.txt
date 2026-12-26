@@ -1,2 +1,2 @@
-rustuya
+tinytuya
 cryptography

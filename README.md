@@ -22,16 +22,16 @@ Install the package via pip:
 pip install tuyawizard
 ```
 
-To enable the local network **scan** feature, install the optional dependency:
+To enable the local network **scan** feature, install the optional dependency ([`tinytuya`](https://github.com/jasonacox/tinytuya)):
 
 ```bash
-pip install rustuya
+pip install "tuyawizard[scan]"
 ```
 
 When `tuyawizard` was installed with `pipx`, inject it into the same venv instead:
 
 ```bash
-pipx inject tuyawizard rustuya
+pipx inject tuyawizard tinytuya
 ```
 
 ### `cryptography` (upstream missing dependency)
@@ -84,7 +84,7 @@ python -m tuyawizard
   A gateway key filled in this way is marked `"local_key_inferred": true`; `gateway_groups(devices)` lists what is
   undecided or inferred, and `assign_gateway(devices, subdevice_id, gateway_id)` sets or corrects a link.
   From Python, pass the earlier list as `postprocess_devices(devices, mode, previous=old_devices)`.
-- **scan**: The output JSON is enriched with `IP` and `version` details obtained through the realtime scanner (requires `rustuya`).
+- **scan**: The output JSON is enriched with `IP` and `version` details obtained through the realtime scanner (requires `tinytuya`).
 
 ### Postprocess Examples
 
@@ -120,9 +120,9 @@ python -m tuyawizard --postprocess-only --postprocess-mode scan
 project — fetch the device list from the Tuya cloud and, optionally, enrich
 it with LAN scan data.
 
-### With `rustuya` installed
+### With `tinytuya` installed
 
-If `rustuya` is installed, just call `postprocess_devices` after fetching —
+If `tinytuya` is installed, just call `postprocess_devices` after fetching —
 it runs the LAN scan and merges the results in one step:
 
 ```python
@@ -132,12 +132,12 @@ tuya = TuyaWizard()
 tuya.login_auto(user_code="YOUR_USER_CODE")
 devices = tuya.fetch_devices()
 
-postprocess_devices(devices, mode="scan")  # scans via rustuya and merges
+postprocess_devices(devices, mode="scan")  # scans via tinytuya and merges
 ```
 
-### Without `rustuya` (inject your own scan data)
+### Without `tinytuya` (inject your own scan data)
 
-If `rustuya` is not available but you already have `id`/`ip`(/`version`)
+If `tinytuya` is not available but you already have `id`/`ip`(/`version`)
 data collected from elsewhere (for example via `rustuya-bridge`), inject
 those results directly. `version` is optional per item:
 

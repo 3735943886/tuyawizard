@@ -11,6 +11,9 @@ dependencies = [
   "tuya-device-sharing-sdk"
 ]
 
+[project.optional-dependencies]
+scan = ["tinytuya"]
+
 [project.urls]
 Homepage = "https://github.com/3735943886/tuyawizard"
 

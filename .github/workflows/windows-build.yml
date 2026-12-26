@@ -42,7 +42,7 @@ jobs:
           --onefile
           --name tuyawizard
           --collect-all tuyawizard
-          --collect-all rustuya
+          --collect-all tinytuya
           run.py
 
       - name: Package EXE as zip
