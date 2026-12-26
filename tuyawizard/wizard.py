@@ -436,11 +436,24 @@ def assign_gateway(devices: List[Dict[str, Any]], subdevice_id: str, gateway_id:
 
 
 def scan_devices() -> List[Dict[str, Any]]:
+    """Devices announcing themselves on the LAN, as ``apply_scan_results`` takes them.
+
+    Needs the optional ``tinytuya``. A scan that cannot run is logged and finds nothing."""
+    logger = logging.getLogger(__name__)
     try:
-        from rustuya import Scanner
-    except Exception:
+        import tinytuya
+    except ImportError as exc:
+        logger.warning(f"LAN scan skipped, tinytuya is not usable (pip install tinytuya): {exc}")
         return []
-    return Scanner.scan() or []
+    try:
+        found = tinytuya.deviceScan(verbose=False, poll=False, byID=True)
+    except Exception as exc:
+        logger.warning(f"LAN scan failed: {exc}")
+        return []
+    return [
+        {"id": device_id, "ip": item.get("ip"), "version": item.get("version")}
+        for device_id, item in (found or {}).items()
+    ]
 
 
 def normalize_version(raw_version: Optional[str]) -> Optional[str]:
