@@ -85,6 +85,10 @@ python -m tuyawizard
   undecided or inferred, and `assign_gateway(devices, subdevice_id, gateway_id)` sets or corrects a link.
   From Python, pass the earlier list as `postprocess_devices(devices, mode, previous=old_devices)`.
 - **scan**: The output JSON is enriched with `IP` and `version` details obtained through the realtime scanner (requires `tinytuya`).
+  The scan listens on UDP ports 6666, 6667 and 7000. It fails with `LAN scan failed: ... Address already in use` while
+  another program holds one of them without sharing it. On Linux they are shared only between programs of the same user,
+  so a `rustuya-bridge` service running as its own user blocks the scan on that machine. Scan from another machine, or
+  pass the bridge's results to `apply_scan_results` (see [below](#without-tinytuya-inject-your-own-scan-data)).
 
 ### Postprocess Examples
 
